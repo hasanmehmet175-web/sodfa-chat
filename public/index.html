@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>صدفة — دردشة عشوائية حية</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="/socket.io/socket.io.js"></script>
+  <style>
+    html, body { height: 100%; margin: 0; font-family: 'Segoe UI', Tahoma, Arial, sans-serif; }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 h-screen flex flex-col">
+  <header class="h-14 px-4 border-b border-slate-800 bg-slate-900 flex items-center justify-between">
+    <div class="flex items-center gap-2">
+      <span class="text-xl">🔀</span>
+      <h1 class="font-bold text-base">صدفة — دردشة عشوائية حية</h1>
+    </div>
+    <span id="onlineBadge" class="text-xs px-3 py-1 rounded-full bg-emerald-500/15 text-emerald-400 font-semibold">
+      1 متصل الآن
+    </span>
+  </header>
+
+  <main class="flex-1 flex flex-col min-h-0 max-w-2xl w-full mx-auto p-4">
+    <section id="lobbyView" class="my-auto bg-slate-900 border border-slate-800 rounded-3xl p-6 space-y-5">
+      <h2 class="text-xl font-bold text-center">ابدأ محادثة عشوائية مع متصلين حقيقيين</h2>
+      <div>
+        <label class="block text-xs text-slate-400 mb-1.5">الاسم المستعار</label>
+        <input id="nicknameInput" type="text" maxlength="24" value="مسافر مجهول" class="w-full h-11 px-4 rounded-2xl bg-slate-800 border border-slate-700 outline-none focus:border-indigo-500 text-sm" />
+      </div>
+      <div>
+        <span class="block text-xs text-slate-400 mb-2">الاهتمامات (اختياري)</span>
+        <div id="interestsBox" class="flex flex-wrap gap-2"></div>
+      </div>
+      <button id="startBtn" type="button" class="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-500 font-bold transition">
+        ابحث عن شخص الآن
+      </button>
+    </section>
+
+    <section id="searchingView" class="hidden my-auto text-center space-y-4">
+      <div class="text-4xl animate-bounce">🔍</div>
+      <h3 class="text-lg font-bold">جاري البحث عن شخص متصل...</h3>
+      <button id="cancelBtn" type="button" class="px-5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm">إلغاء</button>
+    </section>
+
+    <section id="chatView" class="hidden flex-1 flex flex-col min-h-0 bg-slate-900 border border-slate-800 rounded-3xl overflow-hidden">
+      <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+        <div>
+          <div id="partnerName" class="font-bold text-sm">غريب</div>
+          <div id="partnerMeta" class="text-xs text-emerald-400">متصل الآن</div>
+        </div>
+        <div class="flex gap-2">
+          <button id="stopBtn" type="button" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold">إنهاء</button>
+          <button id="nextBtn" type="button" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold">التالي</button>
+        </div>
+      </div>
+      <div id="feed" class="flex-1 overflow-y-auto p-4 space-y-3"></div>
+      <div id="typingRow" class="hidden px-4 pb-2 text-xs text-slate-400">الطرف الآخر يكتب الآن...</div>
+      <form id="msgForm" class="p-3 border-t border-slate-800 flex gap-2">
+        <input id="msgInput" type="text" placeholder="اكتب رسالتك..." class="flex-1 h-11 px-4 rounded-2xl bg-slate-800 border border-slate-700 outline-none focus:border-indigo-500 text-sm" />
+        <button id="sendBtn" type="submit" class="px-5 h-11 rounded-2xl bg-indigo-600 hover:bg-indigo-500 font-bold text-sm">إرسال</button>
+      </form>
+    </section>
+  </main>
+
+  <script>
+    const socket = io();
+    const INTERESTS = ['تقنية', 'ألعاب', 'أفلام', 'موسيقى', 'كتب', 'سفر', 'قهوة', 'رياضة'];
+    let selectedInterests = [];
+    let isConnected = false;
+    let typingTimer = null;
+
+    const els = {
+      onlineBadge: document.getElementById('onlineBadge'),
+      lobbyView: document.getElementById('lobbyView'),
+      searchingView: document.getElementById('searchingView'),
+      chatView: document.getElementById('chatView'),
+      nicknameInput: document.getElementById('nicknameInput'),
+      interestsBox: document.getElementById('interestsBox'),
+      startBtn: document.getElementById('startBtn'),
+      cancelBtn: document.getElementById('cancelBtn'),
+      partnerName: document.getElementById('partnerName'),
+      partnerMeta: document.getElementById('partnerMeta'),
+      stopBtn: document.getElementById('stopBtn'),
+      nextBtn: document.getElementById('nextBtn'),
+      feed: document.getElementById('feed'),
+      typingRow: document.getElementById('typingRow'),
+      msgForm: document.getElementById('msgForm'),
+      msgInput: document.getElementById('msgInput'),
+    };
+
+    function showView(v) {
+      els.lobbyView.classList.toggle('hidden', v !== 'lobby');
+      els.searchingView.classList.toggle('hidden', v !== 'searching');
+      els.chatView.classList.toggle('hidden', v !== 'chat');
+    }
+
+    function addBubble(sender, text) {
+      const div = document.createElement('div');
+      if (sender === 'system') {
+        div.className = 'text-center text-xs text-slate-400 my-2';
+        div.textContent = text;
+      } else {
+        const isMe = sender === 'me';
+        div.className = `flex ${isMe ? 'justify-start' : 'justify-end'}`;
+        const bubble = document.createElement('div');
+        bubble.className = `max-w-[75%] px-4 py-2 rounded-2xl text-sm ${isMe ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-100'}`;
+        bubble.textContent = text;
+        div.appendChild(bubble);
+      }
+      els.feed.appendChild(div);
+      els.feed.scrollTop = els.feed.scrollHeight;
+    }
+
+    INTERESTS.forEach((tag) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = tag;
+      btn.className = 'px-3 py-1.5 rounded-xl text-xs bg-slate-800 border border-slate-700 transition';
+      btn.addEventListener('click', () => {
+        if (selectedInterests.includes(tag)) {
+          selectedInterests = selectedInterests.filter((t) => t !== tag);
+          btn.classList.remove('bg-indigo-600', 'border-indigo-500');
+        } else {
+          selectedInterests.push(tag);
+          btn.classList.add('bg-indigo-600', 'border-indigo-500');
+        }
+      });
+      els.interestsBox.appendChild(btn);
+    });
+
+    function startSearch() {
+      showView('searching');
+      socket.emit('find_match', {
+        nickname: els.nicknameInput.value,
+        avatar: '🦊',
+        interests: selectedInterests
+      });
+    }
+
+    els.startBtn.addEventListener('click', startSearch);
+    els.nextBtn.addEventListener('click', startSearch);
+    els.cancelBtn.addEventListener('click', () => {
+      socket.emit('leave_chat');
+      showView('lobby');
+    });
+    els.stopBtn.addEventListener('click', () => {
+      socket.emit('leave_chat');
+      isConnected = false;
+      showView('lobby');
+    });
+
+    els.msgForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const text = els.msgInput.value.trim();
+      if (!text || !isConnected) return;
+      addBubble('me', text);
+      socket.emit('send_message', text);
+      socket.emit('typing', false);
+      els.msgInput.value = '';
+    });
+
+    els.msgInput.addEventListener('input', () => {
+      if (!isConnected) return;
+      socket.emit('typing', true);
+      clearTimeout(typingTimer);
+      typingTimer = setTimeout(() => socket.emit('typing', false), 1000);
+    });
+
+    socket.on('online_count', (count) => {
+      els.onlineBadge.textContent = `${count} متصل الآن`;
+    });
+
+    socket.on('match_found', (data) => {
+      isConnected = true;
+      els.feed.innerHTML = '';
+      els.typingRow.classList.add('hidden');
+      els.partnerName.textContent = data.name;
+      els.partnerMeta.textContent = data.sharedInterests?.length
+        ? `اهتمامات مشتركة: ${data.sharedInterests.join('، ')}`
+        : 'متصل الآن';
+      showView('chat');
+      addBubble('system', `تم توصيلك مع ${data.name}!`);
+    });
+
+    socket.on('receive_message', (data) => {
+      els.typingRow.classList.add('hidden');
+      addBubble('stranger', data.text);
+    });
+
+    socket.on('partner_typing', (isTyping) => {
+      els.typingRow.classList.toggle('hidden', !isTyping);
+    });
+
+    socket.on('partner_disconnected', (msg) => {
+      isConnected = false;
+      els.typingRow.classList.add('hidden');
+      els.partnerMeta.textContent = 'غير متصل';
+      addBubble('system', msg);
+    });
+  </script>
+</body>
+</html>
+  
